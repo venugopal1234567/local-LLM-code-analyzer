@@ -1,0 +1,11 @@
+{
+  "db_path": ".ragdb",
+  "embed_model": "nomic-embed-text",
+  "llm_model": "qwen2.5-coder:7b",
+  "top_k": 30,
+  "chunk_size": 3500,
+  "chunk_overlap": 400,
+  "max_file_size_mb": 15,
+  "batch_size": 512,
+  "last_index_path": "/home/venu/Documents/projects/tripkliq/tripkliq-b2b-backend"
+}
