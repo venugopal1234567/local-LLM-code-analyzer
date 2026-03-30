@@ -26,6 +26,7 @@ from dev_assist.commands import (
     init_cmd,
     review_cmd,
     scan_cmd,
+    websearch_cmd,
 )
 
 logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
@@ -47,6 +48,7 @@ app.command("scan")(scan_cmd.run)
 app.command("clear-index")(clear_cmd.run)
 app.command("review-diff")(review_cmd.run)
 app.command("edit-file")(edit_cmd.run)
+app.command("web-search")(websearch_cmd.run)
 
 if __name__ == "__main__":
     app()

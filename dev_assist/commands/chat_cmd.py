@@ -1,4 +1,4 @@
-"""Interactive multi-turn chat with optional RAG context and inline fix mode."""
+"""Interactive multi-turn chat with optional RAG context, web search, and inline fix mode."""
 
 from typing import Optional
 
@@ -11,24 +11,29 @@ from ..config import Config
 from ..llm import stream_response
 from ..retriever import build_context, get_collection, query
 from ..session import Session
+from ..web_search import build_web_context, needs_web_search, search
 from .fix_cmd import _resolve_file, execute_fix, is_fix_intent, is_referential
 
 console = Console()
 
 _SYSTEM_PROMPT = (
-    "You are a local coding assistant. "
-    "When codebase context is provided, prioritize it over general knowledge. "
-    "Give concrete, actionable answers with exact file paths and code snippets. "
-    "Be concise."
+    "You are an expert AI assistant with deep knowledge across programming, science, current events, and general topics. "
+    "You reason carefully and thoroughly before answering. "
+    "When codebase context is provided, ground your answer in it — cite exact file paths and line numbers. "
+    "When web search results are provided, synthesize them into a comprehensive, well-structured answer with source URLs. "
+    "Give detailed, thorough answers — explain the full picture, include relevant background, examples, and implications. "
+    "Use markdown formatting: headers, bullet points, code blocks where appropriate. "
+    "Never cut your answer short. If you're uncertain, say so — never hallucinate facts."
 )
 
 _HELP = (
     "[dim]"
-    "[bold]exit[/bold] quit  "
+    "[bold]exit[/bold]/[bold]quit[/bold]  "
     "[bold]/clear[/bold] reset session  "
     "[bold]/sources[/bold] toggle sources  "
     "[bold]/model <name>[/bold] switch model  "
-    "[bold]/fix <instruction>[/bold] force fix mode"
+    "[bold]/fix <instruction>[/bold] force fix mode  "
+    "[bold]/web <query>[/bold] web search"
     "[/dim]"
 )
 
@@ -38,14 +43,14 @@ def run(
     model: Optional[str] = typer.Option(None, help="LLM model to use"),
     collection_name: str = typer.Option("repo", help="Vector DB collection to query"),
     auto_fix: bool = typer.Option(True, help="Auto-detect fix intent and switch to fix mode"),
+    auto_web: bool = typer.Option(True, help="Auto-detect when web search would help"),
 ) -> None:
     """
     Interactive chat session (fresh session every run).
 
-    Automatically detects when you're asking for a code change and switches
-    to fix mode — reading full files, applying edits, and asking for confirmation.
-
-    Use [bold]/fix[/bold] to force fix mode on any message.
+    Combines local RAG codebase search + live web search + fix mode.
+    Use [bold]/web[/bold] to force a web search, or it triggers automatically
+    for queries about current events, versions, news, etc.
     """
     cfg = Config.load()
     session = Session(config=cfg)
@@ -54,12 +59,15 @@ def run(
 
     collection = None
     if rag:
-        _, collection = get_collection(cfg, collection_name)
+        try:
+            _, collection = get_collection(cfg, collection_name)
+        except Exception:
+            pass
 
     console.print(
         f"\n[bold green]Dev Assistant[/bold green]  "
         f"model=[cyan]{llm_model}[/cyan]  rag=[cyan]{rag}[/cyan]  "
-        f"auto-fix=[cyan]{auto_fix}[/cyan]  (fresh session)\n"
+        f"auto-fix=[cyan]{auto_fix}[/cyan]  web=[cyan]{auto_web}[/cyan]  (fresh session)\n"
     )
     console.print(_HELP + "\n")
 
@@ -93,15 +101,17 @@ def run(
             console.print(f"[yellow]Model → {llm_model}[/yellow]")
             continue
 
+        # ---------------------------------------------------------------- explicit web search
+        if raw.startswith("/web "):
+            web_query = raw[5:].strip()
+            _do_web_search_turn(web_query, session, llm_model, show_sources)
+            continue
+
         # ---------------------------------------------------------------- fix mode
-        # Explicit: /fix <instruction>
-        # Auto:     message starts with a mutation verb or contains 2+ fix verbs
         force_fix = raw.startswith("/fix ")
         instruction = raw[5:].strip() if force_fix else raw
 
         if force_fix or (auto_fix and is_fix_intent(raw)):
-            # If message refers to previously shown files, reuse them directly
-            # e.g. "can you update those files?" after a RAG response
             use_preloaded = (
                 not force_fix
                 and is_referential(raw)
@@ -129,6 +139,11 @@ def run(
             console.print()
             continue
 
+        # ---------------------------------------------------------------- auto web search
+        if auto_web and needs_web_search(raw):
+            _do_web_search_turn(raw, session, llm_model, show_sources)
+            continue
+
         # ---------------------------------------------------------------- normal RAG chat
         user_content = raw
         retrieved_metas: list[dict] = []
@@ -136,9 +151,8 @@ def run(
         if rag and collection is not None:
             docs, retrieved_metas = query(collection, raw, cfg.top_k)
             if docs:
-                user_content = f"Context:\n{build_context(docs, retrieved_metas)}\n\nQuestion: {raw}"
+                user_content = f"Codebase context:\n{build_context(docs, retrieved_metas)}\n\nQuestion: {raw}"
 
-                # Cache full file contents so a follow-up "fix those" works instantly
                 roots = [Path(cfg.last_index_path)] if cfg.last_index_path else [Path(".")]
                 full_files: dict[str, str] = {}
                 seen_fps: set[str] = set()
@@ -181,3 +195,57 @@ def run(
                 console.print(f"[dim]  · {' · '.join(sources[:6])}[/dim]")
 
         console.print()
+
+
+def _do_web_search_turn(
+    query_str: str,
+    session: Session,
+    llm_model: str,
+    show_sources: bool,
+) -> None:
+    """Run a web search, inject results as context, stream LLM answer."""
+    console.print(f"\n[bold blue]🌐 Web search:[/bold blue] [dim]{query_str}[/dim]")
+    results = search(query_str, max_results=6)
+
+    if not results:
+        console.print("[yellow]No web results found. Answering from training data.[/yellow]")
+        web_context = ""
+    else:
+        fetched = sum(1 for r in results if r.get("full_text"))
+        console.print(f"[dim]Found {len(results)} results · fetched full content from {fetched} pages[/dim]\n")
+        web_context = build_web_context(results)
+
+    if web_context:
+        user_content = (
+            f"Web search results for: {query_str}\n\n"
+            f"{web_context}\n\n"
+            f"Using the above search results, answer: {query_str}"
+        )
+    else:
+        user_content = query_str
+
+    session.add("user", user_content)
+
+    console.print("[bold cyan]Assistant:[/bold cyan] ", end="")
+    answer_parts: list[str] = []
+    try:
+        for token in stream_response(llm_model, session.to_messages(_SYSTEM_PROMPT)):
+            answer_parts.append(token)
+            console.print(token, end="", highlight=False)
+    except Exception as exc:
+        console.print(f"\n[red]LLM error: {exc}[/red]")
+        session.history.pop()
+        console.print()
+        return
+
+    console.print()
+    session.add("assistant", "".join(answer_parts))
+
+    if show_sources and results:
+        urls = [r.get("href", "") for r in results if r.get("href")][:5]
+        if urls:
+            console.print("[dim]  Sources:[/dim]")
+            for url in urls:
+                console.print(f"[dim]    · {url}[/dim]")
+
+    console.print()

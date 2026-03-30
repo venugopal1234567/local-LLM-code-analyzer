@@ -11,7 +11,7 @@ CONFIG_FILE = Path(".ragconfig.json")
 class Config:
     db_path: str = ".ragdb"
     embed_model: str = "nomic-embed-text"
-    llm_model: str = "qwen2.5-coder:7b"
+    llm_model: str = "qwen3.5:9b"
     top_k: int = 5
     chunk_size: int = 1500
     chunk_overlap: int = 200

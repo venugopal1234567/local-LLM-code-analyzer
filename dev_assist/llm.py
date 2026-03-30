@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Iterator, List
+from typing import Iterator, List, Optional
 
 import ollama
 
@@ -13,10 +13,23 @@ logger = logging.getLogger(__name__)
 _MAX_RETRIES = 3
 _BACKOFF_BASE = 2.0  # seconds
 
+# Generation options passed to every ollama.chat call
+_OPTIONS = {
+    "num_predict": 8192,   # max tokens to generate (default is often 128 or 512)
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "repeat_penalty": 1.1,
+}
+
 
 def _call(model: str, messages: List[dict], stream: bool, attempt: int = 0):
     try:
-        return ollama.chat(model=model, messages=messages, stream=stream)
+        return ollama.chat(
+            model=model,
+            messages=messages,
+            stream=stream,
+            options=_OPTIONS,
+        )
     except Exception as exc:
         if attempt < _MAX_RETRIES - 1:
             wait = _BACKOFF_BASE**attempt
